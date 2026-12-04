@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, tester TEXT, created_at TEXT, prompt_version TEXT, model TEXT, user_agent TEXT, overall TEXT, overall_note TEXT, overall_at TEXT);
+CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT, idx INTEGER, role TEXT, content TEXT, created_at TEXT, latency_ms INTEGER, rating TEXT, rating_note TEXT, rated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, idx);
