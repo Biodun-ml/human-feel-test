@@ -67,8 +67,17 @@ async function runOne(env, model, messages, maxTokens = 700, debug = false) {
 }
 
 // returns {text, model}; tries the configured model first, then the fallback list
-async function callModel(env, history, cfg) {
-  const system = (cfg.system_prompt || SYSTEM_PROMPT);
+// A/B: if config has system_prompt_b, half of sessions (stable by session id) get it
+async function armFor(sessionId, cfg) {
+  if (!cfg.system_prompt_b) return { system: cfg.system_prompt || SYSTEM_PROMPT, version: cfg.prompt_version || PROMPT_VERSION };
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionId)));
+  return h[0] % 2
+    ? { system: cfg.system_prompt_b, version: cfg.prompt_version_b || "b" }
+    : { system: cfg.system_prompt || SYSTEM_PROMPT, version: cfg.prompt_version || PROMPT_VERSION };
+}
+
+async function callModel(env, history, cfg, system) {
+  system = system || cfg.system_prompt || SYSTEM_PROMPT;
   const messages = [{ role: "system", content: system }, ...history];
   const order = [...new Set([cfg.model, ...MODELS].filter(Boolean))];
   const errors = [];
@@ -91,7 +100,8 @@ async function handleChat(env, body) {
   if (!last || last.role !== "user" || !last.content.trim()) return json({ error: "last message must be from user" }, 400);
 
   const cfg = await getConfig(env);
-  const promptVersion = cfg.prompt_version || PROMPT_VERSION;
+  const arm = await armFor(sessionId, cfg);
+  const promptVersion = arm.version;
   await env.DB.prepare(
     "INSERT OR IGNORE INTO sessions (id, tester, created_at, prompt_version, model, user_agent) VALUES (?,?,?,?,?,?)"
   ).bind(sessionId, tester, now(), promptVersion, cfg.model || MODELS[0], clean(body.user_agent, 200)).run();
@@ -104,7 +114,7 @@ async function handleChat(env, body) {
   const t0 = Date.now();
   let reply, usedModel;
   try {
-    ({ text: reply, model: usedModel } = await callModel(env, history, cfg));
+    ({ text: reply, model: usedModel } = await callModel(env, history, cfg, arm.system));
   } catch (e) {
     return json({ error: "model_error", detail: String(e).slice(0, 600) }, 502);
   }
@@ -171,7 +181,7 @@ async function handleAdmin(env, request, url) {
   }
   if (url.pathname === "/api/admin/config") {
     if (request.method === "POST") {
-      for (const k of ["model", "system_prompt", "prompt_version"]) {
+      for (const k of ["model", "system_prompt", "prompt_version", "system_prompt_b", "prompt_version_b"]) {
         if (typeof body[k] === "string") {
           if (body[k] === "") await env.DB.prepare("DELETE FROM config WHERE key=?").bind(k).run();
           else await env.DB.prepare("INSERT INTO config (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k, body[k]).run();
@@ -179,7 +189,8 @@ async function handleAdmin(env, request, url) {
       }
     }
     const cfg = await getConfig(env);
-    return json({ ...cfg, system_prompt: cfg.system_prompt ? cfg.system_prompt.slice(0, 200) + "…" : "(built-in " + PROMPT_VERSION + ")", fallback_models: MODELS });
+    return json({ ...cfg, system_prompt: cfg.system_prompt ? cfg.system_prompt.slice(0, 200) + "…" : "(built-in " + PROMPT_VERSION + ")",
+      system_prompt_b: cfg.system_prompt_b ? cfg.system_prompt_b.slice(0, 120) + "… (" + cfg.system_prompt_b.length + " chars)" : null, fallback_models: MODELS });
   }
   return json({ error: "not found" }, 404);
 }
