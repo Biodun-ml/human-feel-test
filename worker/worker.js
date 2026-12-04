@@ -42,9 +42,25 @@ async function getConfig(env) {
   return Object.fromEntries((results || []).map((r) => [r.key, r.value]));
 }
 
-async function runOne(env, model, messages, maxTokens = 500) {
-  const out = await env.AI.run(model, { messages, max_tokens: maxTokens, temperature: 0.7 });
-  const raw = out?.response ?? out?.choices?.[0]?.message?.content ?? "";
+function extractText(out) {
+  if (typeof out === "string") return out;
+  if (typeof out?.response === "string") return out.response;
+  const c = out?.choices?.[0];
+  if (typeof c?.message?.content === "string") return c.message.content;
+  if (typeof c?.text === "string") return c.text;
+  if (Array.isArray(out?.output)) {  // Responses-style output (gpt-oss)
+    const msg = out.output.filter((o) => o.type === "message").flatMap((o) => o.content || []);
+    return msg.map((x) => x.text || "").join("");
+  }
+  return "";
+}
+
+async function runOne(env, model, messages, maxTokens = 700, debug = false) {
+  // thinking off where the model supports it; reasoning effort low for gpt-oss
+  const out = await env.AI.run(model, { messages, max_tokens: maxTokens, temperature: 0.7,
+    chat_template_kwargs: { enable_thinking: false }, reasoning: { effort: "low" } });
+  if (debug) return JSON.stringify(out).slice(0, 700);
+  const raw = extractText(out);
   const text = stripThinking(typeof raw === "string" ? raw : JSON.stringify(raw));
   if (!text) throw new Error("empty reply");
   return text;
@@ -148,7 +164,7 @@ async function handleAdmin(env, request, url) {
     const out = [];
     for (const m of models) {
       const t0 = Date.now();
-      try { out.push({ model: m, ok: true, ms: Date.now() - t0, reply: await runOne(env, m, [{ role: "user", content: "hey, how's your day going? one short line." }], 60) }); }
+      try { out.push({ model: m, ok: true, ms: Date.now() - t0, reply: await runOne(env, m, [{ role: "user", content: "hey, how's your day going? one short line." }], 400, url.searchParams.get("debug") === "1") }); }
       catch (e) { out.push({ model: m, ok: false, error: String(e).slice(0, 200) }); }
     }
     return json(out);
